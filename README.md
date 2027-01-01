@@ -17,7 +17,7 @@ calibration.
   no server), with a single-writer lock, read-only openings, and every multi-statement
   write going through one transaction primitive.
 
-About 8,600 lines of source in 18 modules, 144 tests, no build step, Node ≥ 22.13.
+About 9,100 lines of source in 22 modules, 161 tests, no build step, Node ≥ 22.13.
 
 ## Quick start
 
@@ -253,7 +253,7 @@ sidecar file for anchor vectors. The concurrency story is deliberately small and
 
 ```console
 $ node bin/typecheck.mjs                 # node --check on every source file + package.json
-$ node --test "test/*.test.mjs"          # 144 tests, ~9 s
+$ node --test "test/*.test.mjs"          # 161 tests, ~9 s
 $ node bin/weave.mjs demo                # offline end-to-end demo
 $ node test/fixtures/gen-sessions.mjs --check   # fixtures are reproducible from a seed
 ```
@@ -268,24 +268,57 @@ $ node test/fixtures/gen-sessions.mjs --check   # fixtures are reproducible from
 | `cli.test.mjs` | CLI commands, refusal of live-store writes, exit codes |
 | `file-session-source.test.mjs`, `fixtures.test.mjs` | JSONL session adapter, deterministic fixture regeneration |
 | `bias-fast.test.mjs`, `embed.test.mjs`, `json-schema.test.mjs`, `store.test.mjs`, `writer-precision.test.mjs` | wasm dot kernel, embedder lifecycle, schema validator, store health, rule precision |
+| `storage-worker.test.mjs` | the single-owner storage worker: tx atomicity and seq, read-only query connection, FIFO queue, snapshot export with transferred buffers, intent overlay, checkpoint, lock, dead-worker rejection, main-thread responsiveness |
 
 Project layout: `src/engine.js` (facade), `src/db.js` (schema, opening, BM25 helpers),
 `src/write.js` (ingest), `src/curator.js` (maintenance jobs), `src/recall.js` + `src/recall-fuse.js`
 (read path), `src/steward.js` / `src/dedup.js` / `src/bias-fast.js` / `src/anchor-store.js`
 (supporting state), `src/embed.js` + `src/embed-worker.js` (embedding), `src/txn.js` +
 `src/lock.js` (locking and transactions), `src/host/` (host adapter, JSONL session source,
-optional plugin shim), `src/json-schema.js`, `bin/weave.mjs` (CLI).
+optional plugin shim), `src/storage/` (the storage-worker foundation described below),
+`src/json-schema.js`, `bin/weave.mjs` (CLI).
+
+### Storage worker (Phase 2 foundation)
+
+`src/storage/` is the first half of the "single-owner storage worker" refactor and can be used
+on its own today:
+
+```
+src/storage/protocol.js   message vocabulary + error codes (shared by both threads)
+src/storage/worker.js     runs in a worker thread; owns the only DatabaseSync handles:
+                          `db` (rw) and `roDb` (read-only, used by query/export)
+src/storage/client.js     main-thread proxy: FIFO write queue, snapshots, lock, failure model
+src/storage/snapshot.js   immutable Snapshot(seq, tables) + IntentOverlay (read-your-writes)
+```
+
+- `StorageClient.open({ path, readOnly, lock })` takes `<db>.lock` (unless read-only) and
+  spawns the worker, which opens the store through the same `openMemoryDb` (schema and
+  migrations) the engine uses.
+- `client.query(sql, params)` runs on the read-only connection, so SQLite itself refuses
+  writes there; `client.tx(statements, { expectSeq })` is the only write path — one
+  transaction, one `storage_seq` bump (persisted in `meta`), full rollback on error, stale
+  writers rejected with `ESTALE`.
+- `client.export({ name: { sql, params } })` pulls named queries as an immutable `Snapshot`
+  at the worker's committed seq; BLOB columns arrive as transferred `Uint8Array` buffers.
+  `client.atLeast(seq, queries)` returns a snapshot that includes everything up to `seq`, and
+  `IntentOverlay` carries writes across the gap between a transaction and the next snapshot.
+- `client.checkpoint(mode)` runs the WAL checkpoint in the worker. A dead worker rejects all
+  pending and future requests with `EUNAVAILABLE`; `close()` releases the lock.
+
+The tests prove the property the refactor exists for: a slow query (2.5 M-row recursive CTE,
+hundreds of ms) runs in the worker while main-thread timers keep firing, and the main thread
+never imports `node:sqlite`. The engine itself still uses its in-process connection; moving
+the recall / curator / write call sites onto this client is the remaining Phase 2/3 work.
 
 ## Limitations and roadmap
 
-- **SQLite is synchronous and runs on the calling thread.** The `node:sqlite` API has no
-  async variant, so a large maintenance round (a full anchor rebuild, a bulk re-embed, a big
-  bias calibration) still blocks the event loop while it runs. The transaction discipline
-  above makes that safe (no interleaving, no dirty reads, no orphaned transactions), but it
-  does not make it fast. The planned next step is a **single-owner storage worker**: move
-  the only write connection into a worker thread, hand readers immutable snapshots with a
-  monotonic sequence number, and keep a small intent overlay on the main thread for
-  read-your-writes. That keeps the ownership property while making main-thread work bounded.
+- **SQLite still runs on the calling thread in the engine.** The `node:sqlite` API has no
+  async variant, so today a large maintenance round (a full anchor rebuild, a bulk re-embed,
+  a big bias calibration) still blocks the event loop while it runs. The transaction
+  discipline above makes that safe (no interleaving, no dirty reads, no orphaned
+  transactions), but it does not make it fast. The single-owner storage worker that fixes
+  this (`src/storage/`, described under Development) exists with tests and a protocol, but
+  the engine call sites have not been migrated onto it yet.
 - **Hash embeddings are lexical.** With the default embedder, the vector channels behave
   like fuzzy term matching; semantic recall needs the model. `bge-m3` weights are ~543 MB
   and the ONNX runtime comes from the optional `@huggingface/transformers` dependency.
