@@ -1,0 +1,27 @@
+{"seq":0,"ts":1768298375142,"kind":"user","text":"你好，今天处理 quill 的事情。"}
+{"seq":1,"ts":1768298390325,"kind":"assistant","text":"好的，我已了解上下文，先从最紧急的一项开始。"}
+{"seq":2,"ts":1768298494130,"kind":"user","text":"不要在周五下午部署，以前这样搞坏过两次线上配置。"}
+{"seq":3,"ts":1768298582699,"kind":"assistant","text":"记下了，这条我会作为长期约定遵守。"}
+{"seq":4,"ts":1768298682545,"kind":"user","text":"【跨会话记忆（自动召回，可能不完整）】\n◆ 环境与项目\n- 使用/切换到：vite  [S]","source":"plugin"}
+{"seq":5,"ts":1768298718794,"kind":"user","text":"再试试"}
+{"seq":6,"ts":1768298748228,"kind":"assistant","text":"收到。"}
+{"seq":7,"ts":1768298843019,"kind":"user","text":"Explain how the quill write lock should behave during sync."}
+{"seq":8,"ts":1768298915483,"kind":"assistant","text":"The write lock should be advisory and time-boxed to five seconds."}
+{"seq":9,"ts":1768299017875,"kind":"user","text":"再试试"}
+{"seq":10,"ts":1768299057886,"kind":"assistant","text":"收到。"}
+{"seq":11,"ts":1768299152847,"kind":"user","text":"【跨会话记忆（自动召回，可能不完整）】\n◆ 稳定画像\n- 长期约定：以后提交前都跑 npm test  [P]","source":"plugin"}
+{"seq":12,"ts":1768299223766,"kind":"user","text":"【跨会话记忆（自动召回，可能不完整）】\n◆ 环境与项目\n- 使用/切换到：vite  [S]","source":"plugin"}
+{"seq":13,"ts":1768299319957,"kind":"user","text":"【跨会话记忆（自动召回，可能不完整）】\n◆ 环境与项目\n- 使用/切换到：vite  [S]","source":"plugin"}
+{"seq":14,"ts":1768299356228,"kind":"user","text":"我习惯用 pnpm 管理依赖，别再用 npm 了。"}
+{"seq":15,"ts":1768299435211,"kind":"assistant","text":"这条我记住了，会按它执行。"}
+{"seq":16,"ts":1768299500213,"kind":"user","text":"lighthouse 的构建在低内存机器上超时，把 sourcemap 关掉试试。"}
+{"seq":17,"ts":1768299560652,"kind":"assistant","text":"这条我记住了，会按它执行。"}
+{"seq":18,"ts":1768299577946,"kind":"user","text":"Explain how the quill write lock should behave during sync."}
+{"seq":19,"ts":1768299612317,"kind":"assistant","text":"The write lock should be advisory and time-boxed to five seconds."}
+{"seq":20,"ts":1768299713784,"kind":"user","text":"再试试"}
+{"seq":21,"ts":1768299805297,"kind":"assistant","text":"收到。"}
+{"seq":22,"ts":1768299863151,"kind":"user","text":"【跨会话记忆（自动召回，可能不完整）】\n◆ 环境与项目\n- 使用/切换到：vite  [S]","source":"plugin"}
+{"seq":23,"ts":1768299933007,"kind":"user","text":"我喜欢用 git 的 rebase 工作流而不是 merge。"}
+{"seq":24,"ts":1768299984890,"kind":"assistant","text":"明白，这条偏好会保持到你说改为止。"}
+{"seq":25,"ts":1768300049473,"kind":"user","text":"今天就到这里，谢谢。"}
+{"seq":26,"ts":1768300073373,"kind":"assistant","text":"不客气，总结已经写进会话记录。"}

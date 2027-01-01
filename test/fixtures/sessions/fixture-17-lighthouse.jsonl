@@ -1,0 +1,29 @@
+{"seq":0,"ts":1768989372087,"kind":"user","text":"你好，今天处理 lighthouse 的事情。"}
+{"seq":1,"ts":1768989409972,"kind":"assistant","text":"好的，我已了解上下文，先从最紧急的一项开始。"}
+{"seq":2,"ts":1768989484714,"kind":"user","text":"以后写用户文档一律用中文，代码注释保持英文。"}
+{"seq":3,"ts":1768989542946,"kind":"assistant","text":"记下了，这条我会作为长期约定遵守。"}
+{"seq":4,"ts":1768989603703,"kind":"user","text":"我喜欢 TypeScript 的严格模式，以后新项目都打开它。"}
+{"seq":5,"ts":1768989664794,"kind":"assistant","text":"这条我记住了，会按它执行。"}
+{"seq":6,"ts":1768989744827,"kind":"user","text":"嗯"}
+{"seq":7,"ts":1768989838509,"kind":"assistant","text":"收到。"}
+{"seq":8,"ts":1768989875220,"kind":"user","text":"【跨会话记忆（自动召回，可能不完整）】\n◆ 稳定画像\n- 长期约定：以后提交前都跑 npm test  [P]","source":"plugin"}
+{"seq":9,"ts":1768989935518,"kind":"user","text":"我喜欢 TypeScript 的严格模式，以后新项目都打开它。"}
+{"seq":10,"ts":1768990019313,"kind":"assistant","text":"这条我记住了，会按它执行。"}
+{"seq":11,"ts":1768990115204,"kind":"user","text":"Add a short changelog entry for the pnpm switch."}
+{"seq":12,"ts":1768990163876,"kind":"assistant","text":"Added: \"Switched the package manager to pnpm; lockfile regenerated.\""}
+{"seq":13,"ts":1768990179466,"kind":"user","text":"继续"}
+{"seq":14,"ts":1768990260029,"kind":"assistant","text":"收到。"}
+{"seq":15,"ts":1768990315907,"kind":"user","text":"我喜欢 TypeScript 的严格模式，以后新项目都打开它。"}
+{"seq":16,"ts":1768990417986,"kind":"assistant","text":"这条我记住了，会按它执行。"}
+{"seq":17,"ts":1768990450701,"kind":"user","text":"部署脚本报权限错误 EACCES，检查一下 CI 的 umask 设置。"}
+{"seq":18,"ts":1768990505062,"kind":"assistant","text":"这条我记住了，会按它执行。"}
+{"seq":19,"ts":1768990560178,"kind":"user","text":"【跨会话记忆（自动召回，可能不完整）】\n◆ 环境与项目\n- 使用/切换到：vite  [S]","source":"plugin"}
+{"seq":20,"ts":1768990634507,"kind":"user","text":"Add a short changelog entry for the pnpm switch."}
+{"seq":21,"ts":1768990651213,"kind":"assistant","text":"Added: \"Switched the package manager to pnpm; lockfile regenerated.\""}
+{"seq":22,"ts":1768990681875,"kind":"user","text":"我喜欢 TypeScript 的严格模式，以后新项目都打开它。"}
+{"seq":23,"ts":1768990774069,"kind":"assistant","text":"这条我记住了，会按它执行。"}
+{"seq":24,"ts":1768990809347,"kind":"user","text":"【跨会话记忆（自动召回，可能不完整）】\n◆ 环境与项目\n- 使用/切换到：vite  [S]","source":"plugin"}
+{"seq":25,"ts":1768990891660,"kind":"user","text":"我习惯用 pnpm 管理依赖，别再用 npm 了。"}
+{"seq":26,"ts":1768990967630,"kind":"assistant","text":"这条我记住了，会按它执行。"}
+{"seq":27,"ts":1768991029328,"kind":"user","text":"今天就到这里，谢谢。"}
+{"seq":28,"ts":1768991054886,"kind":"assistant","text":"不客气，总结已经写进会话记录。"}

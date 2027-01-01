@@ -1,0 +1,12 @@
+node_modules/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite.lock
+*.lock
+*-anchors.bin
+.weave/
+coverage/
+*.log
+.DS_Store
+Thumbs.db

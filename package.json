@@ -1,0 +1,52 @@
+{
+  "name": "weave-memory",
+  "version": "0.1.0",
+  "description": "Weave - a zero-LLM agent-memory engine: session transcripts in, significance-tested memory injections out. Lexical (FTS5/BM25), content-vector and event-anchor channels with online null-distribution calibration, a rule-based curator, SQLite storage via node:sqlite. No generative model, no credentials, no network unless you ask for a model download.",
+  "license": "MIT",
+  "author": "LShowU",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LShowU/weave.git"
+  },
+  "homepage": "https://github.com/LShowU/weave#readme",
+  "bugs": {
+    "url": "https://github.com/LShowU/weave/issues"
+  },
+  "type": "module",
+  "main": "./src/engine.js",
+  "exports": {
+    ".": "./src/engine.js"
+  },
+  "bin": {
+    "weave": "./bin/weave.mjs"
+  },
+  "files": [
+    "src",
+    "bin",
+    "assets",
+    "test/fixtures",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\"",
+    "test:types": "node bin/typecheck.mjs",
+    "check": "node bin/typecheck.mjs && node --test \"test/*.test.mjs\"",
+    "demo": "node bin/weave.mjs demo",
+    "fixtures": "node test/fixtures/gen-sessions.mjs --write"
+  },
+  "optionalDependencies": {
+    "@huggingface/transformers": "^3.8.1"
+  },
+  "keywords": [
+    "agent-memory",
+    "retrieval",
+    "bm25",
+    "embeddings",
+    "sqlite",
+    "zero-llm"
+  ]
+}
