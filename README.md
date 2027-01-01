@@ -203,6 +203,7 @@ instances.
 Useful config keys (full schema in `CONFIG_SCHEMA`, validated with a small JSON-Schema
 subset; unknown keys pass through): `db`, `sidecar`, `readOnly`, `sessions`, `model`,
 `models`, `embedMirror`, `allowDownload`, `embedTimeoutMs`, `lock`, `lockStaleMs`,
+`storageWorker`,
 `autoRecall`, `autoWriteMs`, `autoCurate`, `curateIdleMs`, `curateBudgetMs`,
 `curateDeepIdleMs`, `curateDeepBudgetMs`, `ingestSinceDays`, `ingestLimit`,
 `ingestBudgetMs`, `maxRecallStep`, `sessionBudget`.
@@ -269,6 +270,7 @@ $ node test/fixtures/gen-sessions.mjs --check   # fixtures are reproducible from
 | `file-session-source.test.mjs`, `fixtures.test.mjs` | JSONL session adapter, deterministic fixture regeneration |
 | `bias-fast.test.mjs`, `embed.test.mjs`, `json-schema.test.mjs`, `store.test.mjs`, `writer-precision.test.mjs` | wasm dot kernel, embedder lifecycle, schema validator, store health, rule precision |
 | `storage-worker.test.mjs` | the single-owner storage worker: tx atomicity and seq, read-only query connection, FIFO queue, snapshot export with transferred buffers, intent overlay, checkpoint, lock, dead-worker rejection, main-thread responsiveness |
+| `storage-worker-engine.test.mjs` | `storageWorker: true` on the engine: opt-in default, init / ingest / curate running in the worker, `stats()` on the worker's read connection, and a heavy curator round that leaves main-thread timers ticking (with the in-process control case) |
 
 Project layout: `src/engine.js` (facade), `src/db.js` (schema, opening, BM25 helpers),
 `src/write.js` (ingest), `src/curator.js` (maintenance jobs), `src/recall.js` + `src/recall-fuse.js`
@@ -289,6 +291,8 @@ src/storage/worker.js     runs in a worker thread; owns the only DatabaseSync ha
                           `db` (rw) and `roDb` (read-only, used by query/export)
 src/storage/client.js     main-thread proxy: FIFO write queue, snapshots, lock, failure model
 src/storage/snapshot.js   immutable Snapshot(seq, tables) + IntentOverlay (read-your-writes)
+src/storage/jobs.js       the maintenance jobs the worker runs: an engine instance of its own on
+                          this thread (init = re-embed + anchor rebuild, curate, ingest, stats)
 ```
 
 - `StorageClient.open({ path, readOnly, lock })` takes `<db>.lock` (unless read-only) and
@@ -304,21 +308,36 @@ src/storage/snapshot.js   immutable Snapshot(seq, tables) + IntentOverlay (read-
   `IntentOverlay` carries writes across the gap between a transaction and the next snapshot.
 - `client.checkpoint(mode)` runs the WAL checkpoint in the worker. A dead worker rejects all
   pending and future requests with `EUNAVAILABLE`; `close()` releases the lock.
+- `client.job(name, args)` runs one maintenance job (`init` / `curate` / `ingest` / `stats`) in
+  the worker thread. The job builds an engine instance on that thread, opened with
+  `lock: false` (the main engine already holds `<db>.lock`) and `storageWorker: false` (no
+  recursion), and returns plain data; the engine's `curate()` / `ingest()` / `init()` call it
+  when `config.storageWorker` is on.
 
 The tests prove the property the refactor exists for: a slow query (2.5 M-row recursive CTE,
 hundreds of ms) runs in the worker while main-thread timers keep firing, and the main thread
-never imports `node:sqlite`. The engine itself still uses its in-process connection; moving
-the recall / curator / write call sites onto this client is the remaining Phase 2/3 work.
+never imports `node:sqlite`. Since `storageWorker: true` the engine's heavy call sites —
+`init()`'s bulk re-embed and anchor rebuild, `curate()`, `ingest()` — run in this worker
+through the `job` op (`src/storage/jobs.js`), and `stats()` reads through the worker's
+read-only connection. The recall path and the per-turn write path still use the engine's own
+in-process connection; moving them over is the remaining Phase 2/3 work.
 
 ## Limitations and roadmap
 
-- **SQLite still runs on the calling thread in the engine.** The `node:sqlite` API has no
-  async variant, so today a large maintenance round (a full anchor rebuild, a bulk re-embed,
-  a big bias calibration) still blocks the event loop while it runs. The transaction
-  discipline above makes that safe (no interleaving, no dirty reads, no orphaned
-  transactions), but it does not make it fast. The single-owner storage worker that fixes
-  this (`src/storage/`, described under Development) exists with tests and a protocol, but
-  the engine call sites have not been migrated onto it yet.
+- **The storage worker is opt-in, and covers maintenance, not every statement.** Set
+  `storageWorker: true` and the heavy work leaves the calling thread: a full anchor rebuild, a
+  bulk re-embed, a curator round and a large ingest run in the single-owner storage worker
+  (`src/storage/`, described under Development), so the event loop keeps serving timers and
+  requests while they run. The default (`storageWorker: false`) is the in-process path,
+  unchanged. What is *not* migrated yet: `recall()` and the per-turn write path (trace,
+  online write-back) still use the engine's own connection, because `node:sqlite` has no
+  async API and those call sites are synchronous to their callers. In worker mode the worker
+  therefore keeps a second connection to the same store, serialized with the main thread's by
+  WAL and `busy_timeout` — one writer at a time, but not one connection. A worker-mode engine
+  also needs a directory session source (`config.sessions`), because a host-supplied session
+  source cannot cross a thread boundary; otherwise `ingest()` falls back to the in-process
+  path with a warning. `engine.close()` in worker mode must be awaited (it joins the thread
+  before releasing the lock).
 - **Hash embeddings are lexical.** With the default embedder, the vector channels behave
   like fuzzy term matching; semantic recall needs the model. `bge-m3` weights are ~543 MB
   and the ONNX runtime comes from the optional `@huggingface/transformers` dependency.

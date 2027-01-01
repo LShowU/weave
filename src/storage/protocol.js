@@ -10,6 +10,7 @@
 //   tx          { statements: [{ sql, params }], expectSeq? } -> { seq, changes }      (the only write path)
 //   export      { queries: { name: { sql, params } } }     -> { seq, tables }         (buffers transferred)
 //   checkpoint  { mode }                                   -> { busy, log, checkpointed }
+//   job         { job, args }                              -> { ... }  (maintenance in the worker)
 //   close       {}                                         -> {}
 //
 // Every reply is { id, ok: true, result } or { id, ok: false, error: { code, message } }.
@@ -22,6 +23,7 @@ export const OPS = Object.freeze({
   TX: 'tx',
   EXPORT: 'export',
   CHECKPOINT: 'checkpoint',
+  JOB: 'job',
   CLOSE: 'close',
 })
 

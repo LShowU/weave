@@ -12,11 +12,16 @@
 // A reader therefore always observes a committed, monotonically numbered state.
 //
 // The message vocabulary and error codes live in protocol.js.
+//
+// The `job` op hands the heavy engine work (a curator round, a bulk re-embed, an anchor
+// rebuild, a large ingest) to storage/jobs.js, which builds an engine instance of its own
+// on this thread — see that file for the contract.
 
 import { parentPort } from 'node:worker_threads'
 import { openMemoryDb, SCHEMA_VERSION } from '../db.js'
 import { withTxn } from '../txn.js'
 import { OPS, ERR, CHECKPOINT_MODES, PROTOCOL_VERSION, encodeError, storageError } from './protocol.js'
+import { runJob, closeJobEngine, JOB_NAMES } from './jobs.js'
 
 let db = null        // rw (or the ro handle in read-only mode)
 let roDb = null      // read-only handle for query / export (same handle as db when readOnly)
@@ -134,6 +139,7 @@ function handleCheckpoint(msg) {
 }
 
 function handleClose() {
+  closeJobEngine()
   if (opened) {
     try { if (roDb && roDb !== db) roDb.close() } catch { /* ignore */ }
     try { db.close() } catch { /* ignore */ }
@@ -142,6 +148,15 @@ function handleClose() {
   db = null
   roDb = null
   return {}
+}
+
+/** Run one maintenance job in this thread (see storage/jobs.js). Asynchronous by nature. */
+async function handleJob(msg) {
+  requireOpen()
+  const name = String(msg.job || '')
+  if (!JOB_NAMES.includes(name)) throw storageError(ERR.BAD_REQUEST, `unknown job ${name}`)
+  const args = msg.args && typeof msg.args === 'object' && !Array.isArray(msg.args) ? msg.args : {}
+  return await runJob(name, args)
 }
 
 const handlers = {
@@ -158,16 +173,21 @@ parentPort.on('message', (msg) => {
     parentPort.postMessage({ id, ok: false, error: { code: ERR.BAD_REQUEST, message: 'malformed request' } })
     return
   }
-  try {
-    let out
-    if (msg.op === OPS.EXPORT) out = handleExport(msg)
-    else if (handlers[msg.op]) out = { result: handlers[msg.op](msg), transfer: [] }
-    else throw storageError(ERR.BAD_REQUEST, `unknown op ${msg.op}`)
-    const reply = { id, ok: true, result: out.result }
-    if (out.transfer.length) parentPort.postMessage(reply, out.transfer)
-    else parentPort.postMessage(reply)
-    if (msg.op === OPS.CLOSE) parentPort.close()
-  } catch (e) {
-    parentPort.postMessage({ id, ok: false, error: encodeError(e) })
-  }
+  // OPS.JOB is the only asynchronous op: the dispatcher awaits it, so a reply always comes
+  // back in request order even while a long job is running on this thread.
+  void (async () => {
+    try {
+      let out
+      if (msg.op === OPS.EXPORT) out = handleExport(msg)
+      else if (msg.op === OPS.JOB) out = { result: await handleJob(msg), transfer: [] }
+      else if (handlers[msg.op]) out = { result: handlers[msg.op](msg), transfer: [] }
+      else throw storageError(ERR.BAD_REQUEST, `unknown op ${msg.op}`)
+      const reply = { id, ok: true, result: out.result }
+      if (out.transfer.length) parentPort.postMessage(reply, out.transfer)
+      else parentPort.postMessage(reply)
+      if (msg.op === OPS.CLOSE) parentPort.close()
+    } catch (e) {
+      parentPort.postMessage({ id, ok: false, error: encodeError(e) })
+    }
+  })()
 })

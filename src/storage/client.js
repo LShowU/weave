@@ -200,6 +200,18 @@ export class StorageClient {
     return this._request(OPS.CHECKPOINT, { mode })
   }
 
+  /**
+   * Run one maintenance job inside the worker thread (see storage/jobs.js): the engine's
+   * heavy work — a curator round, a bulk re-embed, an anchor rebuild, a large ingest —
+   * never blocks the main thread. `name` is one of JOB_NAMES; `args` must be
+   * structured-cloneable (plain data only, no functions or handles).
+   * @param {'init'|'curate'|'ingest'|'stats'} name
+   * @param {object} [args]
+   */
+  job(name, args = {}) {
+    return this._request(OPS.JOB, { job: name, args })
+  }
+
   async _shutdown() {
     this._closing = true
     const w = this._worker

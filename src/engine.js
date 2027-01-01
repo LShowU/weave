@@ -34,6 +34,7 @@ import { assertWritable, ReadOnlyError, withTxn } from './txn.js'
 import { validate } from './json-schema.js'
 import { makeAdapter, defaultInjectNote } from './host/adapter.js'
 import { FileSessionSource, fileSessionQuery } from './host/file-session-source.js'
+import { StorageClient } from './storage/client.js'
 
 export { ReadOnlyError }
 export { effectiveStrength, topFacts } from './curator.js'
@@ -86,6 +87,10 @@ export const CONFIG_SCHEMA = Object.freeze({
     /** Take <db>.lock before opening for write. */
     lock: { type: 'boolean', default: true },
     lockStaleMs: { type: 'integer', minimum: 1000, default: 60000 },
+    /** Run the heavy maintenance work (curate, anchor rebuild, bulk re-embed, ingest) in the
+     *  single-owner storage worker thread instead of the calling thread. Off by default: the
+     *  in-process path stays the default so existing callers see exactly the same behaviour. */
+    storageWorker: { type: 'boolean', default: false },
   },
 })
 /** Config with defaults applied (does not mutate the input). Throws TypeError on a type mismatch. */
@@ -191,6 +196,8 @@ export class MemorySystem {
     // Phase 0 #8：先拿写锁再开库 —— 第二个写者（CLI、脚本）在开库之前就被挡住，而不是在 DDL 上撞锁
     this._lock = null
     this._lockTimer = null
+    this._storage = null         // StorageClient: the worker that runs the heavy work (config.storageWorker)
+    this._storageInit = null     // the worker's `init` job result (embedder + embed_version + anchors)
     if (!this.readOnly && this.config.lock) {
       this._lock = acquireLock(this.dbPath, { staleMs: this.config.lockStaleMs })
       // Heartbeat: a lock whose heartbeat is older than lockStaleMs counts as stale on another host
@@ -247,24 +254,37 @@ export class MemorySystem {
     }
     this.embedMode = r === 'bge' ? 'bge' : 'hash'
     const want = versionOf(this.embedMode, embedModelId())
-    const have = this._meta('embed_version')
     this.degraded = false
     this.degradedReason = null
-    if (sameEmbedVersion(have, want)) {
-      this.vectorReady = true
-    } else if (this.readOnly) {
-      // 只读不能迁移：库里有别的版本的向量 ⇒ 向量通道弃权；空库无所谓（没有可冲突的东西）
-      this.vectorReady = this._storeHasNoVectors()
-      if (!this.vectorReady) { this.degraded = true; this.degradedReason = `read-only: store is ${have ?? 'unversioned'}, embedder is ${want}` }
-    } else if (want === 'hash' && !this._storeHasNoVectors()) {
-      // 模型没加载起来，库里却有真向量：绝不重嵌（哈希向量覆盖 bge 向量 = 全库污染），也绝不重建锚点。
-      this.vectorReady = false
-      this.degraded = true
-      this.degradedReason = `embedding model unavailable (${String(r).replace(/^hash:/, '')}); store holds ${have} vectors`
+    if (cfg.storageWorker === true && !this.readOnly) {
+      /* storageWorker: the heavy half of init — the bulk re-embed and the anchor rebuild — runs
+       * in the storage worker thread (storage/jobs.js `init`). The main thread only decides what
+       * the store's vector state means for its own read path, from what the worker reports. */
+      const w = await this._openStorage()
+      this.vectorReady = w.vectorReady === true && w.embedMode === this.embedMode
+      if (!this.vectorReady) {
+        this.degraded = true
+        this.degradedReason = w.degradedReason
+          || `storage worker left the store at ${w.embedVersion ?? 'unversioned'} (worker=${w.embedMode}, main=${this.embedMode})`
+      }
     } else {
-      // 首次建库（空库允许哈希）或升级（哈希 → 真模型 / 换模型）：原路径全量重嵌并盖章。
-      await this._alignEmbedVersion(want)
-      this.vectorReady = true
+      const have = this._meta('embed_version')
+      if (sameEmbedVersion(have, want)) {
+        this.vectorReady = true
+      } else if (this.readOnly) {
+        // 只读不能迁移：库里有别的版本的向量 ⇒ 向量通道弃权；空库无所谓（没有可冲突的东西）
+        this.vectorReady = this._storeHasNoVectors()
+        if (!this.vectorReady) { this.degraded = true; this.degradedReason = `read-only: store is ${have ?? 'unversioned'}, embedder is ${want}` }
+      } else if (want === 'hash' && !this._storeHasNoVectors()) {
+        // 模型没加载起来，库里却有真向量：绝不重嵌（哈希向量覆盖 bge 向量 = 全库污染），也绝不重建锚点。
+        this.vectorReady = false
+        this.degraded = true
+        this.degradedReason = `embedding model unavailable (${String(r).replace(/^hash:/, '')}); store holds ${have} vectors`
+      } else {
+        // 首次建库（空库允许哈希）或升级（哈希 → 真模型 / 换模型）：原路径全量重嵌并盖章。
+        await this._alignEmbedVersion(want)
+        this.vectorReady = true
+      }
     }
     if (this.degraded) {
       this._warnOnce('degraded', 'weave: embedding model unavailable — vector channels abstain, lexical channels keep working; existing vectors and the anchor sidecar are left untouched (' + this.degradedReason + ')')
@@ -313,9 +333,34 @@ export class MemorySystem {
       }
     }
     // 锚点版本 = 嵌入器版本 | 锚点索引结构版本：任一变化都触发全量重建（两者都改变向量语义）
-    await this._ensureAnchors(want + '|' + ANCHOR_SCHEMA)
+    if (!this._storage) await this._ensureAnchors(want + '|' + ANCHOR_SCHEMA)
     this._inited = true
     return this.embedMode
+  }
+
+  /**
+   * Open the storage worker (once) and let it do the heavy half of init.
+   * The worker owns its own connection to the store; the main engine keeps its own for the
+   * read path (WAL readers never block), and the worker never takes `<db>.lock` — the main
+   * engine already holds it for this store path.
+   * @returns {Promise<object>} the worker's `init` job result
+   */
+  async _openStorage() {
+    if (this._storageInit) return this._storageInit
+    const client = await StorageClient.open({ path: this.dbPath, lock: false })
+    this._storage = client
+    this._storageInit = await client.job('init', {
+      db: this.dbPath,
+      sidecar: this.sidecarPath,
+      models: this.modelsDir,
+      model: this.config.model,
+      embedMirror: this.config.embedMirror,
+      allowDownload: this.config.allowDownload === true,
+      embedTimeoutMs: this.config.embedTimeoutMs,
+      sessions: this.config.sessions,
+    })
+    for (const line of this._storageInit.logs || []) this.adapter.logger.info?.(line)
+    return this._storageInit
   }
 
   /** 库里一个向量都没有（facts.embedding 全空且 span_anchor 为空）—— 只有这时才允许写哈希向量。 */
@@ -754,8 +799,13 @@ export class MemorySystem {
    * ⚠ 2026-09-27：必须**多趟跑到水位追平**。单趟的 seq 窗口是 maxEvents（默认 20000），
    * 而有的会话 seq 上限超过它。只跑一趟的后果不是报错，是这些会话的后半段**静默漏掉**——
    * 水位停在窗口边界，报告照样显示"成功"。别再退回单趟。 */
-  async ingest({ sinceDays = 14, limit = 50, maxEvents = 20000, maxPass = 64, rebuild = false, budgetMs = 0 } = {}) {
+  async ingest(opts = {}) {
     this._assertWritable()
+    const { sinceDays = 14, limit = 50, maxEvents = 20000, maxPass = 64, rebuild = false, budgetMs = 0 } = opts
+    if (this.config.storageWorker === true && !this.readOnly) {
+      const viaWorker = await this._ingestInWorker({ sinceDays, limit, maxEvents, maxPass, rebuild, budgetMs })
+      if (viaWorker) return viaWorker
+    }
     const since = nowMs() - sinceDays * 86400e3
     if (rebuild) {
       // 水位清零 = 重投。spans 是 INSERT OR REPLACE，可重复；候选靠 evidence 主键去重也不回退（Phase 0 #4）。
@@ -795,6 +845,22 @@ export class MemorySystem {
     return report
   }
 
+  /** W：在 storage worker 里投影（storageWorker 模式）。
+   *  会话源是宿主对象、跨不了线程 ⇒ 只有目录型会话源（config.sessions → FileSessionSource）
+   *  才能走 worker；其余情况返回 null，由主线程按原路径投影（行为不变，只多一行 warn）。 */
+  async _ingestInWorker(args) {
+    try {
+      await this._openStorage()
+      const out = await this._storage.job('ingest', args)
+      for (const line of out.logs || []) this.adapter.logger.info?.(line)
+      if (out.report?.candidates) this.markCardsDirty()
+      return out.report
+    } catch (e) {
+      this._warnOnce('worker-ingest', 'weave: storage-worker ingest unavailable (' + String(e?.message || e) + '); falling back to the in-process write path')
+      return null
+    }
+  }
+
   /** W：只投影一个会话（在线写回用）。
    * 与 ingest() 的区别：后者是"扫描最近 N 天的很多会话"，这里只处理指定的一个，
    * 供回合结束钩子调用 —— 下一轮/下一会话才能立刻检索到本回合内容。
@@ -808,9 +874,23 @@ export class MemorySystem {
 
   /* ── M / R ─────────────────────────────────────────────────────────────────── */
 
-  /** M：Curator 作业包（默认 DEFAULT_CURATE_JOBS；opts.jobs 可覆盖） */
+  /** M：Curator 作业包（默认 DEFAULT_CURATE_JOBS；opts.jobs 可覆盖）
+   *  storageWorker 模式下整包在 storage worker 线程里跑（主线程只等结果）。 */
   async curate(opts = {}) {
     this._assertWritable()
+    if (this.config.storageWorker === true && !this.readOnly) {
+      await this._openStorage()
+      const out = await this._storage.job('curate', {
+        jobs: opts.jobs ?? DEFAULT_CURATE_JOBS,
+        budgetMs: opts.budgetMs ?? 15000,
+        force: opts.force === true,
+        dedup: opts.dedup || {},
+      })
+      for (const line of out.logs || []) this.adapter.logger.info?.(line)
+      this.markCardsDirty()
+      this.markAnchorDirty()
+      return out.results
+    }
     return runCurator(this, { jobs: DEFAULT_CURATE_JOBS, ...opts })
   }
 
@@ -1077,30 +1157,32 @@ export class MemorySystem {
     return dedupFactsImpl(this, opts)
   }
 
-  /** Health and counters. Async like the rest of the API (the queries themselves are synchronous). */
+  /** Health and counters. In storageWorker mode the counts are read through the worker's
+   *  read-only connection (`client.query`), so even these scans leave the main thread. */
   async stats() {
-    const q = (sql) => this.db.prepare(sql).get()
+    const one = async (sql) => (this._storage ? ((await this._storage.query(sql))[0] || {}) : this.db.prepare(sql).get())
+    const all = async (sql) => (this._storage ? await this._storage.query(sql) : this.db.prepare(sql).all())
     // FTS 健康体检：索引行数必须 ≥ 现行事实数（v2.0.1 教训——索引"建了没人写"会让
     // 通道 A 全零而库存快照一切正常，必须显式体检）
-    const ftsRows = q('SELECT COUNT(*) c FROM facts_fts').c
-    const actRows = q("SELECT COUNT(*) c FROM facts WHERE status='active' AND superseded_by IS NULL").c
+    const ftsRows = Number((await one('SELECT COUNT(*) c FROM facts_fts')).c)
+    const actRows = Number((await one("SELECT COUNT(*) c FROM facts WHERE status='active' AND superseded_by IS NULL")).c)
     const ftsHealth = { ftsRows, actRows, ok: ftsRows >= actRows }
     return {
       ftsHealth,
       embedMode: this.embedMode,
-      embedVersion: this._meta('embed_version') ?? null,
+      embedVersion: (await one("SELECT value FROM meta WHERE key='embed_version'"))?.value ?? null,
       degraded: this.degraded,
       degradedReason: this.degradedReason,
       vectorReady: this.vectorReady,
       readOnly: this.readOnly,
-      spans: q('SELECT COUNT(*) c FROM spans').c,
-      factsPending: q("SELECT COUNT(*) c FROM facts WHERE status='pending'").c,
-      factsActive: q("SELECT COUNT(*) c FROM facts WHERE status='active'").c,
-      factsCold: q("SELECT COUNT(*) c FROM facts WHERE status='cold'").c,
-      ops: this.db.prepare('SELECT op, COUNT(*) c FROM facts GROUP BY op').all(),
-      nodes: q('SELECT COUNT(*) c FROM nodes').c,
-      edges: q('SELECT COUNT(*) c FROM edges').c,
-      skills: q('SELECT COUNT(*) c FROM skills').c,
+      spans: Number((await one('SELECT COUNT(*) c FROM spans')).c),
+      factsPending: Number((await one("SELECT COUNT(*) c FROM facts WHERE status='pending'")).c),
+      factsActive: Number((await one("SELECT COUNT(*) c FROM facts WHERE status='active'")).c),
+      factsCold: Number((await one("SELECT COUNT(*) c FROM facts WHERE status='cold'")).c),
+      ops: await all('SELECT op, COUNT(*) c FROM facts GROUP BY op'),
+      nodes: Number((await one('SELECT COUNT(*) c FROM nodes')).c),
+      edges: Number((await one('SELECT COUNT(*) c FROM edges')).c),
+      skills: Number((await one('SELECT COUNT(*) c FROM skills')).c),
       topFacts: topFacts(this, 10).map((f) => ({
         content: f.content.slice(0, 60), kind: f.kind, op: f.op,
         strength: +f.strength.toFixed(2), effective: +f.effective.toFixed(2),
@@ -1109,7 +1191,9 @@ export class MemorySystem {
   }
 
   /** Close the store, the embedder and the lock. Returns a Promise; the work itself is synchronous,
-   *  so callers that fire-and-forget (a `finally` block) are still safe. Idempotent. */
+   *  so callers that fire-and-forget (a `finally` block) are still safe. Idempotent.
+   *  (storageWorker mode is the one case that must be awaited: the worker thread has to be
+   *  joined before its handles — and the store's lock — can go away.) */
   async close() {
     this.stop()
     if (this._poolIdleTimer !== null) {
@@ -1118,6 +1202,11 @@ export class MemorySystem {
     }
     try { closeEmbedder() } catch {} // 终止嵌入 worker，否则无头进程不退出
     try { this.adapter.sessionSource?.close?.() } catch {}
+    if (this._storage) { // storage worker: its own handles first, then the thread
+      try { await this._storage.close() } catch {}
+      this._storage = null
+      this._storageInit = null
+    }
     try { this.db.close() } catch {}
     try { closeAnchorStore() } catch {}
     if (this._lockTimer !== null) { clearInterval(this._lockTimer); this._lockTimer = null }
