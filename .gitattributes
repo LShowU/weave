@@ -1,0 +1,5 @@
+# Keep the checked-out bytes identical on every platform.
+# The fixture tests compare generated JSON against the committed files byte for
+# byte, so a CRLF checkout (Windows' default `core.autocrlf=true`) would make
+# them fail with "fixtures are stale".
+* text=auto eol=lf
